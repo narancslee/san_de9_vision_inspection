@@ -10,6 +10,7 @@ from rclpy.parameter import Parameter
 from rclpy.signals import SignalHandlerOptions
 
 from inspection_ros import synthetic_camera as camera
+from vision_inspection import PlanarCalibration, classify_measurement, measure_rectangle
 from vision_inspection.synthetic import render_rectangle
 
 
@@ -36,6 +37,30 @@ def test_fixture_and_complete_image_contract():
     assert len(message.data) == 76800
     assert bytes(message.data) == expected.tobytes(order="C")
     assert np.array_equal(image, expected)
+
+
+def test_three_fixture_cases_are_distinct_images_and_use_the_existing_classifier():
+    calibration = PlanarCalibration.from_correspondences(
+        [[40, 40], [280, 40], [280, 220], [40, 220]],
+        [[-30, -20], [30, -20], [30, 20], [-30, 20]],
+    )
+    images = set()
+    for case in ("accept", "review", "reject"):
+        image = camera.fixture_image(case)
+        images.add(image.tobytes())
+        measured = measure_rectangle(image, calibration)
+        classified = classify_measurement(
+            measured, (39.0, 41.0), (19.0, 21.0),
+            length_guard_mm=0.1, width_guard_mm=0.1,
+        )
+        assert classified.value == case.upper()
+    assert len(images) == 3
+
+
+@pytest.mark.parametrize("case", ["", "ACCEPT", "unknown", 1, None, True])
+def test_invalid_fixture_case(case):
+    with pytest.raises(camera.FixtureCaseError, match="fixture_case"):
+        camera.fixture_image(case)
 
 
 def test_noncontiguous_image_is_packed_in_row_order_and_copied():
@@ -77,6 +102,10 @@ def test_startup_default_bounds_and_read_only(context, value):
     try:
         expected = 1.0 if value is None else value
         assert node.get_parameter("publish_rate_hz").value == expected
+        assert node.get_parameter("fixture_case").value == "accept"
+        assert node.describe_parameter("fixture_case").read_only
+        change = node.set_parameters([Parameter("fixture_case", value="reject")])[0]
+        assert not change.successful
         assert node._timer.timer_period_ns == round(1e9 / expected)
         descriptor = node.describe_parameter("publish_rate_hz")
         assert descriptor.read_only
@@ -102,6 +131,26 @@ def test_invalid_startup_parameter(context, value):
         )
 
 
+@pytest.mark.parametrize("case", ["review", "reject"])
+def test_fixture_case_parameter_override(context, case):
+    node = camera.SyntheticCamera(
+        context=context, parameter_overrides=[Parameter("fixture_case", value=case)],
+    )
+    try:
+        assert node.get_parameter("fixture_case").value == case
+        assert bytes(node._image.data) == camera.fixture_image(case).tobytes()
+    finally:
+        node.destroy_node()
+
+
+@pytest.mark.parametrize("case", ["unknown", "ACCEPT"])
+def test_invalid_fixture_case_startup(context, case):
+    with pytest.raises(camera.FixtureCaseError, match="fixture_case"):
+        camera.SyntheticCamera(
+            context=context, parameter_overrides=[Parameter("fixture_case", value=case)],
+        )
+
+
 def test_generate_once_and_stamp_every_publish(context, monkeypatch):
     renderer = Mock(wraps=camera.fixture_image)
     monkeypatch.setattr(camera, "fixture_image", renderer)
@@ -122,7 +171,7 @@ def test_generate_once_and_stamp_every_publish(context, monkeypatch):
         node._publish_image()
         assert stamps == [1234567890, 2345678901]
         assert pixels[0] == pixels[1]
-        renderer.assert_called_once_with()
+        renderer.assert_called_once_with("accept")
     finally:
         node.destroy_node()
 

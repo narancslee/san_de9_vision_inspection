@@ -3,9 +3,12 @@
 An offline Python foundation for measuring a single bright planar rectangle in a
 calibrated grayscale image. It estimates a **minimum-area enclosing rectangle**
 in millimeters. A separate ROS-independent decision function compares measured
-dimensions with configured tolerances and guards. A ROS 2 Humble adapter repeats
-the existing synthetic image on an image topic. There is no cell control,
-nominal-size input to the estimator or learned size correction.
+dimensions with configured tolerances and guards. A ROS 2 Humble adapter
+publishes one of three selectable, repeated synthetic images (ACCEPT, REVIEW or
+REJECT scenario) on an image topic. The existing measurement, decision and
+simulated cell-state nodes process the image without
+receiving the scenario label or nominal-size input. There is no physical cell
+control, part identification or learned size correction.
 
 Execution and independent geometric controls have been verified. The unavailable
 historical prototype's measurement correction remains unverified; this candidate
@@ -153,8 +156,11 @@ Inside the container:
 ```sh
 . /opt/inspection_ws/install/setup.bash
 cd /tmp
-ros2 run inspection_ros synthetic_camera
-# Or configure the startup rate (DOUBLE: include the decimal point):
+ros2 run inspection_ros synthetic_camera  # default ACCEPT scenario
+# Or choose a different fixture for one scenario at a time:
+ros2 run inspection_ros synthetic_camera --ros-args -p fixture_case:=review
+ros2 run inspection_ros synthetic_camera --ros-args -p fixture_case:=reject
+# The publication rate is also configurable (DOUBLE: include the decimal point):
 ros2 run inspection_ros synthetic_camera --ros-args -p publish_rate_hz:=2.0
 ```
 
@@ -172,12 +178,26 @@ startup with a diagnostic and nonzero exit. Timing is driven by the ROS clock;
 with `use_sim_time:=true`, an advancing `/clock` is needed. This is a requested
 cadence, not a hard real-time guarantee.
 
-The node generates the `examples/offline_rectangle.py` fixture once at startup:
-240 x 320 pixels; center (0, 0) mm; size 40 x 20 mm; angle 23 degrees;
-8 x 8 coverage samples; plane-to-pixel matrix
-`[[4, 0, 160], [0, 4.5, 130], [0, 0, 1]]`. Every publication repeats the same
-pixels. This is one repeated test image, not a stream of new workpieces or a
-realistic camera model.
+The startup-only, read-only ROS STRING parameter `fixture_case` accepts exactly
+`accept` (default), `review` or `reject`; other values fail startup. Each
+selection generates one deterministic, cached image using the existing offline
+renderer and a different configured rectangle length:
+
+| Synthetic scenario | Renderer size (mm) | Expected default decision / cell state |
+| --- | --- | --- |
+| `accept` | 40 x 20 | ACCEPT |
+| `review` | 39 x 20 | REVIEW |
+| `reject` | 42 x 20 | REJECT |
+
+All cases use 240 x 320 pixels, center (0, 0) mm, angle 23 degrees, 8 x 8
+coverage samples and plane-to-pixel matrix
+`[[4, 0, 160], [0, 4.5, 130], [0, 0, 1]]`. No nominal dimensions or scenario
+labels are passed to the measurement or decision nodes. The expected outcomes
+apply only to the documented example calibration, tolerance and guard settings.
+The publisher repeats the **same pixels** with new timestamps within a case;
+those frames are not separate physical parts. To demonstrate a different case,
+stop the publisher and start it again with the next `fixture_case` value. This
+is an input fixture selector, not a realistic camera or part-identity model.
 
 | Image contract | Value |
 | --- | --- |
@@ -199,9 +219,11 @@ jump. Volatile durability does not retain historical frames for late joiners.
 
 Run the ROS tests against the installed overlay, with local DDS communication
 confined to the container. The tests use bounded discovery/message waits and
-process deadlines; they check exact fixture pixels, timestamps, QoS, startup
-validation, read-only parameters, signal exits, and measurement of a received
-image using `measure_rectangle(image, calibration)` without nominal sizes.
+process deadlines; they check exact fixture pixels, three distinct image
+scenarios through separate ROS processes up to fresh cell states, timestamps,
+QoS, startup validation, read-only parameters, signal exits, and measurement of
+a received image using `measure_rectangle(image, calibration)` without nominal
+sizes.
 The built-in pytest fixtures suffice; disabling external plugin autoload avoids
 Humble's legacy `launch_testing` plugin conflicting with the pinned pytest.
 
@@ -587,3 +609,30 @@ These are simulated frame-level indications, not real actuator commands or
 physical-part tracking. The camera repeats a fixture; a new frame is not a
 new product. No real-camera precision, certified quality decision, hardware
 stopping or independent watchdog is established.
+
+#### Three-case image-to-cell demonstration
+
+Start `measurement_node`, `decision_node` and `cell_node` in separate shells
+as shown above. In additional shells, observe `/inspection/image_raw`,
+`/inspection/rectangle_measurement`, `/inspection/decision` and
+`/inspection/cell_state`. Start **only one** camera at a time:
+
+```sh
+ros2 run inspection_ros synthetic_camera --ros-args -p fixture_case:=accept
+# Stop this publisher with Ctrl-C, then run:
+ros2 run inspection_ros synthetic_camera --ros-args -p fixture_case:=review
+# Stop this publisher with Ctrl-C, then run:
+ros2 run inspection_ros synthetic_camera --ros-args -p fixture_case:=reject
+```
+
+With the documented defaults, the expected chain for each scenario is a
+`mono8` image, a corresponding metric measurement, an ACCEPT/REVIEW/REJECT
+decision and the same `fresh` cell state. Match records by their source
+`header` (frame and timestamp), **not** by arrival order alone. In each
+scenario the publisher repeats an identical pixel array with newer timestamps;
+these are repeated observations of a test fixture, not new physical parts.
+The separate-process regression in
+`ros2/inspection_ros/test/test_cell_process.py` automatically checks all three
+chains and distinct pixel hashes, along with stale-state and invalid-input
+behavior. The example guards and tolerances are configured
+assumptions, not real metrology or compliance claims.

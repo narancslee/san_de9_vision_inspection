@@ -1,5 +1,6 @@
-"""Separate-process DDS image-to-cell and freshness checks."""
+"""Separate-process DDS image-to-cell cases and freshness checks."""
 
+import hashlib
 import os
 from pathlib import Path
 import signal
@@ -16,6 +17,7 @@ from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import Image
 
 from inspection_interfaces.msg import CellState, InspectionDecision, RectangleMeasurement
+from inspection_ros.synthetic_camera import fixture_image
 
 
 def test_image_decision_cell_and_timeout():
@@ -48,20 +50,68 @@ def test_image_decision_cell_and_timeout():
         assert "Traceback" not in output, output
 
     try:
-        for name in ("cell_node", "decision_node", "measurement_node", "synthetic_camera"):
+        def start(name, *args):
             exe = str(Path(get_package_prefix("inspection_ros")) / "lib/inspection_ros" / name)
-            processes.append(subprocess.Popen([exe], cwd="/tmp",
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             text=True, start_new_session=True))
-        def complete_chain():
-            return any(s.state == CellState.ACCEPT and s.reason == "fresh"
-                and any(d.header == s.source_header and d.decision == InspectionDecision.ACCEPT
-                    and any(m.header == d.header and any(i.header == m.header for i in images)
-                            for m in measurements) for d in decisions) for s in states)
-        until(complete_chain)
-        stop(processes[3], signal.SIGINT)
-        stop(processes[2], signal.SIGTERM)
-        stop(processes[1], signal.SIGINT)
+            process = subprocess.Popen([exe, *args], cwd="/tmp",
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                      text=True, start_new_session=True)
+            processes.append(process)
+            return process
+
+        cell = start("cell_node")
+        decision = start("decision_node")
+        measurement = start("measurement_node")
+        image_digests = set()
+        # Each camera invocation is a separate *test scenario*, not a new
+        # physical part. Within a scenario it repeats one cached image.
+        for case, expected, nominal_length in (
+            ("accept", CellState.ACCEPT, 40.0),
+            ("review", CellState.REVIEW, 39.0),
+            ("reject", CellState.REJECT, 42.0),
+        ):
+            first_image = len(images)
+            camera = start("synthetic_camera", "--ros-args", "-p",
+                           f"fixture_case:={case}")
+            expected_pixels = fixture_image(case).tobytes()
+
+            def matching_chain():
+                for image in images[first_image:]:
+                    if bytes(image.data) != expected_pixels:
+                        continue
+                    for measured in measurements:
+                        if measured.header != image.header:
+                            continue
+                        for decided in decisions:
+                            if (decided.header != measured.header
+                                    or decided.length_mm != measured.length_mm
+                                    or decided.width_mm != measured.width_mm):
+                                continue
+                            for state in states:
+                                if (state.source_header == decided.header
+                                        and state.reason == "fresh"
+                                        and state.state in (
+                                            CellState.ACCEPT, CellState.REVIEW, CellState.REJECT)):
+                                    return image, measured, decided, state
+                return None
+
+            until(lambda: matching_chain() is not None)
+            image, measured, decided, state = matching_chain()
+            assert decided.decision == expected
+            assert state.state == expected
+            assert image.header.frame_id == "inspection_camera_optical_frame"
+            assert abs(measured.length_mm - nominal_length) < 0.2
+            assert abs(measured.width_mm - 20.0) < 0.2
+            digest = hashlib.sha256(bytes(image.data)).hexdigest()
+            assert digest not in image_digests
+            image_digests.add(digest)
+            print(f"Image-to-cell {case.upper()}: {measured.length_mm:.6f} x "
+                  f"{measured.width_mm:.6f} mm, sha256={digest[:16]}, "
+                  f"stamp={image.header.stamp.sec}.{image.header.stamp.nanosec:09d}")
+            stop(camera, signal.SIGINT)
+
+        assert len(image_digests) == 3
+        stop(measurement, signal.SIGTERM)
+        stop(decision, signal.SIGINT)
         until(lambda: states and states[-1].state == CellState.UNAVAILABLE
               and states[-1].reason == "stale", seconds=8)
         until(lambda: publisher.get_subscription_count() >= 1)
@@ -81,7 +131,7 @@ def test_image_decision_cell_and_timeout():
         assert not any(s.state == CellState.ACCEPT and s.source_header == header for s in states)
         header = send(InspectionDecision.ACCEPT)
         until(lambda: any(s.state == CellState.ACCEPT and s.source_header == header for s in states))
-        stop(processes[0], signal.SIGTERM)
+        stop(cell, signal.SIGTERM)
     finally:
         for process in processes:
             if process.poll() is None:

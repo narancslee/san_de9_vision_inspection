@@ -1,4 +1,4 @@
-"""Publish one cached offline fixture; no measurement or decision is made."""
+"""Publish one selected, repeated synthetic fixture; no decision is made."""
 
 import math
 import signal
@@ -24,6 +24,23 @@ class PublishRateError(ValueError):
     """An invalid startup-only publish rate."""
 
 
+class FixtureCaseError(ValueError):
+    """An unsupported synthetic demonstration case."""
+
+
+FIXTURE_SIZES_MM = {
+    "accept": (40.0, 20.0),
+    "review": (39.0, 20.0),
+    "reject": (42.0, 20.0),
+}
+
+
+def validate_fixture_case(value):
+    if type(value) is not str or value not in FIXTURE_SIZES_MM:
+        raise FixtureCaseError("fixture_case must be one of: accept, review, reject")
+    return value
+
+
 def validate_publish_rate(value):
     """Require a ROS DOUBLE, including exact closed bounds and finiteness."""
     if type(value) is not float or not math.isfinite(value) or not 0.1 <= value <= 10.0:
@@ -34,12 +51,13 @@ def validate_publish_rate(value):
     return value
 
 
-def fixture_image():
-    """Use the same renderer and geometry as examples/offline_rectangle.py."""
+def fixture_image(case="accept"):
+    """Render the selected case without supplying its dimensions to the estimator."""
+    size = FIXTURE_SIZES_MM[validate_fixture_case(case)]
     return render_rectangle(
         image_shape=(240, 320),
         plane_to_pixel=np.array([[4, 0, 160], [0, 4.5, 130], [0, 0, 1.0]]),
-        center_mm=(0, 0), size_mm=(40, 20), angle_deg=23, samples_per_axis=8,
+        center_mm=(0, 0), size_mm=size, angle_deg=23, samples_per_axis=8,
     )
 
 
@@ -78,7 +96,13 @@ class SyntheticCamera(Node):
                 ),
             )
             rate = validate_publish_rate(parameter.value)
-            self._image = pack_image(fixture_image())
+            case = validate_fixture_case(self.declare_parameter(
+                "fixture_case", "accept", ParameterDescriptor(
+                    description="Startup-only synthetic case: accept, review or reject",
+                    read_only=True,
+                ),
+            ).value)
+            self._image = pack_image(fixture_image(case))
             self._publisher = self.create_publisher(
                 Image, TOPIC,
                 QoSProfile(
@@ -116,7 +140,7 @@ def main(args=None):
         node = SyntheticCamera()
         while not stopping and rclpy.ok():
             rclpy.spin_once(node, timeout_sec=0.2)
-    except (PublishRateError, InvalidParameterTypeException,
+    except (PublishRateError, FixtureCaseError, InvalidParameterTypeException,
             InvalidParameterValueException) as error:
         print(f"synthetic_camera: {error}", file=sys.stderr)
         return 2

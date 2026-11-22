@@ -221,3 +221,80 @@ setup script referenced an unset variable under shell `nounset`; the corrected
 run did not enable `nounset` while sourcing ROS. Build and targeted test
 logs were recorded locally in `/tmp/inspection-cell-validation-20261110/`.
 These checks demonstrate the stated synthetic configuration only.
+
+## Three synthetic image-to-cell scenarios (2026-11-22)
+
+Starting Git state: `main`, HEAD
+`22603a42fb9bb6d5666bd54f0921fe820cbbfb5e`, clean index and working
+tree. No accepted course topic specification was found in the inspected
+repository or nearby SZE file-name search. This qualification covers the
+existing synthetic inspection pipeline, not an independently verified course
+specification.
+
+Three named startup-only synthetic camera fixtures were added, with nominal
+renderer sizes 40 x 20, 39 x 20 and 42 x 20 mm. The existing renderer, planar
+calibration, measurement algorithm, decision tolerances (length 39..41 mm,
+width 19..21 mm), guards (0.1 mm each), and simulated cell logic were reused
+unchanged. The case label is **not** sent to the estimator, classifier or cell.
+
+The test used a separate rootless Podman container
+`san-vision-e2e-20261122`, image
+`localhost/inspection-ros-candidate:20261030-zdmhitgi`, `--network none`,
+read-only bind mount `/candidate:ro`, a copied workspace in
+`/tmp/san_vision_ws`, and private ROS domains 173, 174 and 175. No other
+project's container was stopped or modified. Both packages built in Humble;
+`python -m pip check` found no broken requirements. Installed
+`vision_inspection` Python files had matching SHA-256 hashes against all
+five checkout sources.
+
+The separate-process integration observer matched the exact ROS image pixels,
+image header, measurement, decision and fresh cell-state source header for
+each scenario. Each camera process was stopped before starting the next,
+and each image had a distinct SHA-256 digest:
+
+| Case | Input rectangle (mm) | Measured length x width (mm) | Decision / fresh cell state | Image SHA-256 prefix |
+| --- | --- | --- | --- | --- |
+| `accept` | 40 x 20 | 40.041806 x 20.041624 | ACCEPT / ACCEPT | `62c508537a064863` |
+| `review` | 39 x 20 | 39.041507 x 20.041623 | REVIEW / REVIEW | `a8487d104eb37c80` |
+| `reject` | 42 x 20 | 42.040892 x 20.041623 | REJECT / REJECT | `b08f2699b8064205` |
+
+Executed verification:
+- Targeted ROS camera and cell tests: **46 passed**, zero failures.
+- Full `colcon test` on the two rebuilt ROS packages: **125 passed**,
+  zero errors, failures or skips.
+- Unchanged offline Python suite from the read-only checkout: **297 passed**.
+- After a small test-only cleanup (stopping the cell via its named process
+  reference), the updated separate-process E2E test was copied into the
+  container and rerun: **1 passed**, with all three image chains re-observed.
+- Source files parsed successfully; complete Git diff review and whitespace
+  checks passed. The index was left empty; nothing was staged or committed.
+
+Reproduction on a host already containing the referenced local image, from
+the repository root (only the named disposable inspection container is used):
+
+```sh
+podman run -d --rm --name san-vision-e2e-20261122 --network none \
+  --security-opt label=disable -v "$PWD:/candidate:ro" \
+  localhost/inspection-ros-candidate:20261030-zdmhitgi sleep infinity
+podman exec san-vision-e2e-20261122 bash -lc '
+  mkdir -p /tmp/san_vision_ws/src
+  cp -a /candidate/ros2/inspection_interfaces /candidate/ros2/inspection_ros /tmp/san_vision_ws/src/
+  source /opt/ros/humble/setup.bash
+  cd /tmp/san_vision_ws
+  python /usr/bin/colcon build --packages-up-to inspection_ros
+  source install/setup.bash
+  ROS_DOMAIN_ID=174 ROS_LOCALHOST_ONLY=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
+    python /usr/bin/colcon test --event-handlers console_direct+
+  python /usr/bin/colcon test-result --verbose
+  cd /tmp
+  PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q -p no:cacheprovider /candidate/tests
+'
+podman stop san-vision-e2e-20261122
+```
+
+The source repeatedly publishes one cached image per scenario with fresh
+timestamps. Frames do not identify individual physical workpieces; three
+scenario runs are not a three-part production count. These tests use exact
+synthetic projection, no camera optics, no traceable calibration, no physical
+measurement uncertainty and no real actuator. Tolerances and guards are
+illustrative configuration assumptions, not validated acceptance criteria.
