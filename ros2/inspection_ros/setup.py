@@ -23,6 +23,7 @@ setup(
             "measurement_node = inspection_ros.measurement_node:main",
             "decision_node = inspection_ros.decision_node:main",
             "cell_node = inspection_ros.cell_node:main",
+            "cycle_node = inspection_ros.cycle_node:main",
         ],
     },
 )

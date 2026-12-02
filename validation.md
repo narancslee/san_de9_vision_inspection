@@ -298,3 +298,201 @@ scenario runs are not a three-part production count. These tests use exact
 synthetic projection, no camera optics, no traceable calibration, no physical
 measurement uncertainty and no real actuator. Tolerances and guards are
 illustrative configuration assumptions, not validated acceptance criteria.
+
+## Autonomous synthetic cycle candidate (2026-11-24)
+
+The starting local branch was main at
+7ba150c432df2c5ae8603b17746e75b7afff9511. The index and working tree
+were clean; git ls-remote independently confirmed the same origin/main
+commit. Prior validation records were preserved. The planned workpiece
+scenario was used as a design target, not a verified instructor requirement.
+
+A new finite cycle mode reuses the unchanged renderer, measurement,
+classifier and existing CellLogic decision validation. It assigns a
+session-scoped synthetic part ID and correlates the decision to the exact
+acquisition header. The simulated destination counters are changed once per
+terminal transition, after which the next part may arrive. The legacy
+repeated-frame camera and cell monitor remain unchanged.
+
+### Observed checks
+
+On the Fedora host, with Python 3.14 and the local source import path:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=ros2/inspection_ros python3 -m pytest -q -p no:cacheprovider ros2/inspection_ros/test/test_cycle_logic.py ros2/inspection_ros/test/test_cell_logic.py
+```
+
+Result: **30 passed** (13 new cycle tests and 17 existing cell logic tests).
+The new tests exercise all three simulated destinations, exactly-once
+counting, a still-fresh old ACCEPT with a different header, wrong frame,
+missing results, expired matching ACCEPT before a timer callback,
+clock reversal, invalid matching results, and duplicate/reused acquisitions.
+All ROS adapter Python files were also parsed with ast.parse.
+
+### Initial integration qualification pending (historical, 2026-11-24)
+
+The installed ROS test has a direct three-part image-to-measurement-to-
+decision-to-cycle run and a five-part run in which the real decision node
+publishes to a test proxy. The proxy forwards the first three decisions,
+replays a still-fresh previous ACCEPT during a different active cycle,
+withholds the fourth result, withholds the fifth until its timeout, then
+replays the expired fifth result. The assertions require five distinct IDs
+and stamps, one terminal result each, and destination counts (1, 1, 1, 2).
+These are **test assertions, not observed DDS outcomes**.
+
+The host relay could not initialize rootless Podman: newuidmap failed to
+write uid_map with Operation not permitted. The Podman remote socket was
+also absent and the separate Desktop Commander device was offline.
+Native Fedora Python did not have rclpy, NumPy or OpenCV available.
+No ROS build, DDS integration or fresh full offline regression is claimed.
+The earlier 125 ROS and 297 offline results remain historical. No unrelated
+container, security setting or disk contents were changed.
+
+Reproduce on the host with the previously used local Humble image, from the
+repository root. The commands use a new disposable container, no network,
+and a read-only checkout mount. The image must already exist; no pull is
+required. Use a free ROS domain.
+
+```sh
+podman run --rm --network none --security-opt label=disable \
+  -v "$PWD:/candidate:ro" -e ROS_DOMAIN_ID=176 -e ROS_LOCALHOST_ONLY=1 \
+  localhost/inspection-ros-candidate:20261030-zdmhitgi bash -c '
+    set -e
+    source /opt/ros/humble/setup.bash
+    mkdir -p /tmp/cycle_ws/src
+    cp -a /candidate/ros2/inspection_interfaces /candidate/ros2/inspection_ros /tmp/cycle_ws/src/
+    cd /tmp/cycle_ws
+    python /usr/bin/colcon build --packages-up-to inspection_ros
+    source install/setup.bash
+    python -m pip check
+    cd /tmp
+    PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q -s -p no:cacheprovider /tmp/cycle_ws/src/inspection_ros/test
+    PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q -p no:cacheprovider /candidate/tests
+  '
+```
+
+No physical routing, real-camera accuracy, independent safety watchdog,
+or acceptance by the instructor has been established.
+
+### Follow-up: Humble failure diagnosis and candidate correction (2026-12-02, before R2)
+
+Original host qualification evidence is preserved at
+`~/.local/state/san-vision-qualification/humble-yxNgdCNA/`.
+The 2026-11-24 build completed both packages (10.9 s); pip check reported
+no broken requirements. JUnit records 140 ROS tests (138 passed, 2 failed)
+and 297 offline tests (297 passed). Both failing cycle tests stopped at
+the WAITING observation assertion, with no cycle outcome printed. These
+are historical results, not results for the corrected source.
+
+The local image metadata resolves the previously used
+`localhost/inspection-ros-candidate:20261030-zdmhitgi` to image ID
+`b06d1d351fb306b57fb2a58b50d7e4cdfba1447199f0149753d3adedd2ff0606`.
+Inspection of its effective rclpy Python files establishes that
+Subscription has no get_publisher_count method. The cycle timer would
+raise AttributeError when the initial image subscriber condition is true.
+The existing startup expression has therefore been changed to
+Node.count_publishers(self.decision.topic_name), which is present in the
+image and queries the resolved topic. This is a graph count, not a
+guarantee of DDS delivery. The earlier test did not retain child stdout
+on failure; the exact historical exception and any additional discovery
+race are not directly evidenced. The tests now surface early subprocess
+exit, output, phase, observed message counts and state records, and retain
+output from cleanup of still-running children. No timeout was increased
+and no destination or decision logic was changed.
+
+Fresh Fedora host check: 30 pure cycle/cell logic tests passed; the
+modified Python sources parsed successfully. No corrected Humble build,
+direct/fault-injection DDS result or full offline/ROS regression is
+claimed. The host relay still fails Podman namespace initialization
+(newuidmap: Operation not permitted, exit 125); the separate remote
+desktop device is offline. No container permissions were changed.
+
+A host-only reproduction helper is saved outside the repository at
+`~/.local/state/san-vision-qualification/qualify-cycle-r2.sh`. It checks
+disk/RAM, pins the existing image ID, mounts the candidate read-only,
+uses an isolated disposable container and writes new logs, JUnit files
+and source hashes to a unique evidence directory. It attempts targeted
+cycle DDS tests before the full ROS regression and records the offline
+regression separately. Its shell syntax was checked, but execution on
+the corrected source is pending. The 1 GiB disk / 4 GiB available memory
+preflight limits are conservative operational guardrails, not a measured
+minimum. No old evidence or unrelated containers were removed.
+
+Run from the Fedora user's own terminal:
+
+```sh
+cd ~/Documents/SZE/san_de9_vision_inspection
+bash ~/.local/state/san-vision-qualification/qualify-cycle-r2.sh
+```
+
+All destinations remain simulated logical outputs, not physical actuator
+control. Real-camera and hardware safety qualification remain outside
+the demonstrated scope.
+
+
+### R3: first-workpiece DDS startup race (2026-12-02)
+
+R2 evidence at `~/.local/state/san-vision-qualification/humble-r2-CG5cOaDb/`
+was read without modification; all nine recorded source hashes matched before
+editing. Both packages built, offline 297/297 and full ROS 140/140 passed,
+but targeted direct failed (targeted suite 1/2). Its first part reached
+WAITING and then SAFETY_HOLD; the observer saw three images and only two
+measurements and decisions. The following two parts routed correctly.
+The R2 log did not record the publisher-side match identities or callbacks
+for that first image, so its exact historical DDS match cannot be reconstructed.
+
+A separate unchanged-R2 Humble build and trace are retained at
+`discovery-baseline-LE1L005P/` under the same evidence root. Two normal
+starts passed. In domain 183 the measurement process was deliberately
+started only after the observer received the first image. The camera had
+one matched reader, the observer. Header stamp 1796214744.103952509 reached
+the observer but neither measurement nor decision callback; the first
+part entered SAFETY_HOLD, while the next two completed correctly.
+This is a controlled reproduction of the deficient startup gate, not a
+claim that the R2 historical scheduling sequence is known.
+
+The first candidate gate used named graph endpoints plus the matched-reader
+count but incorrectly compared requested publisher QoS with resolved reader
+QoS. In actual Humble this returned deadline/lease incompatibility for
+already-matched endpoints. The failed trace and diagnostic are retained at
+`discovery-fixed-oSP1AJcC/`; that candidate's remaining regressions were
+aborted after the defect was established. Comparing both endpoints' resolved
+graph QoS returned OK. The corrected gate uses the unique local writer's
+resolved graph QoS, requires a compatible named measurement_node image reader,
+and requires equality of compatible graph reader count and DDS matched
+reader count before consuming the first fixture. No timeout or cycle
+decision logic changed. The graph assumption is a stable isolated domain
+with the documented node names; Humble does not expose per-reader matched
+identities through this API, and topology changes are not atomic.
+
+The new installed-process regression starts two image observers and the
+decision/cycle nodes before the measurement process; it asserts no premature
+image or cycle state, then checks the exact first-part image/measurement/
+decision chain and single release. Existing direct and fault-injection tests
+remain intact.
+
+R3 evidence is retained at `discovery-r3-bIsm7aHs/` under the evidence root.
+The corrected Humble build completed both packages (17.8 s), pip check
+passed. Five fresh traced launches used distinct isolated ROS domains
+194–198 (three normal, two delayed measurement starts). Before each first
+image publication, the trace showed both named image endpoints and two
+matched readers; the exact image stamp was then observed in both callbacks
+and output publications. All five first parts RELEASED, with one observed
+image, measurement and decision per part; all 15 parts completed the correct
+routes. In delayed runs no image/state appeared before measurement startup.
+Trace instrumentation wraps actual callbacks and publication and can affect
+timing, so the subsequent uninstrumented installed-process suite is separate.
+
+Uninstrumented targeted JUnit: 3/3 tests passed, 0 failures/errors/skips (30.63 s):
+direct, fault_injection, first_part_waits_for_measurement. Direct terminal
+counts (1,1,1,0); fault injection (1,1,1,2). The build uses the existing
+local Humble image, read-only checkout, isolated network and fresh container;
+no other container or host permissions were modified. The trace scripts,
+raw logs, JUnit and candidate source hashes remain in the evidence directory.
+The prior failed R2 run remains unchanged. Outputs are simulated destinations,
+not physical actuator control.
+
+Final R3 uninstrumented full ROS regression: **141/141 passed** (92.07 s); full offline
+regression: **297/297 passed** (4.20 s). All three JUnit suites record zero
+failures, errors and skips. The five trace launches, targeted suite, full ROS
+and offline checks all returned zero. Code hashes were verified after execution.

@@ -7,8 +7,10 @@ dimensions with configured tolerances and guards. A ROS 2 Humble adapter
 publishes one of three selectable, repeated synthetic images (ACCEPT, REVIEW or
 REJECT scenario) on an image topic. The existing measurement, decision and
 simulated cell-state nodes process the image without
-receiving the scenario label or nominal-size input. There is no physical cell
-control, part identification or learned size correction.
+receiving the scenario label or nominal-size input. The optional finite
+synthetic cycle mode described below adds session-scoped part IDs and simulated
+routing. The repeated-frame mode remains unchanged. Neither mode controls
+physical hardware or performs learned size correction.
 
 Execution and independent geometric controls have been verified. The unavailable
 historical prototype's measurement correction remains unverified; this candidate
@@ -636,3 +638,132 @@ The separate-process regression in
 chains and distinct pixel hashes, along with stale-state and invalid-input
 behavior. The example guards and tolerances are configured
 assumptions, not real metrology or compliance claims.
+
+## Autonomous synthetic workpiece cycle (candidate)
+
+This optional mode implements the planned synthetic workpiece inspection and
+routing demonstration. The exact formally accepted course topic specification
+has not been verified. The original repeated-frame camera and cell monitor
+remain available and unchanged.
+
+```mermaid
+flowchart TD
+    A["cycle_node: next synthetic part + cycle ID"] --> B["Image: fixed optical frame + acquisition stamp"]
+    B --> C["measurement_node: calibrated length and width"]
+    C --> D["decision_node: tolerance and guard"]
+    D --> E{"cycle_node: exact active image header, valid result, before deadline?"}
+    A --> F["WAITING: one part in inspection"]
+    F --> E
+    E -->|Matching ACCEPT| G["RELEASED: downstream counter +1"]
+    E -->|Matching REVIEW| H["REVIEW_BUFFER: review counter +1"]
+    E -->|Matching REJECT| I["REJECT_BUFFER: reject counter +1"]
+    E -->|Timeout or invalid matching result| J["SAFETY_HOLD: hold counter +1"]
+    E -->|Unrelated or duplicate result| K["Ignore"]
+    K --> F
+    G --> L["Publish terminal CycleState"]
+    H --> L
+    I --> L
+    J --> L
+    L --> M["0.5 s dwell, then next part or run complete"]
+    M --> A
+```
+
+The cycle node replaces **both** the repeated synthetic camera and the legacy
+cell monitor in this mode. It reuses the same renderer, image contract,
+measurement and classifier. Start only one cycle source and one decision
+pipeline on an isolated ROS domain. Source the installed overlay in every
+shell; start the measurement and decision nodes first, then an observer, then
+the cycle node:
+
+```sh
+# Shell 1
+ros2 run inspection_ros measurement_node
+# Shell 2
+ros2 run inspection_ros decision_node
+# Shell 3 (start before the cycle)
+ros2 topic echo /inspection/cycle_state
+# Shell 4
+ros2 run inspection_ros cycle_node
+```
+
+The default finite run contains three synthetic parts (accept, review, reject
+fixtures). A read-only STRING_ARRAY parameter selects a different sequence,
+for example:
+
+```sh
+ros2 run inspection_ros cycle_node --ros-args -p 'fixture_sequence:=[accept,review,reject,accept]' -p timeout_seconds:=3.0
+```
+
+The cycle ID is a generated session UUID plus a sequence number. The active
+cycle is correlated to the exact image header (strictly increasing acquisition
+timestamp and fixed optical frame). The measurement and decision nodes
+preserve this header without receiving the nominal dimensions or case label.
+The cycle ID is exposed in CycleState, not added to sensor_msgs/Image or the
+existing measurement and decision schemas.
+
+| CycleState value | Simulated destination / effect |
+| --- | --- |
+| 0 WAITING | One active part; no destination count changes |
+| 1 RELEASED | Downstream path, released counter increments once |
+| 2 REVIEW_BUFFER | Separate review buffer, review counter increments once |
+| 3 REJECT_BUFFER | Separate reject buffer, reject counter increments once |
+| 4 SAFETY_HOLD | Quarantine for missing, expired or invalid matching result; hold counter increments once |
+
+Each terminal transition publishes the part ID, source header, reason and
+cumulative destination counts on /inspection/cycle_state
+(inspection_interfaces/msg/CycleState, reliable, volatile, depth 10), and logs
+the named state. The next simulated part enters only after a terminal state
+and a 0.5-second dwell. No part can enter the released destination from a
+non-ACCEPT result or after its deadline. Unrelated and duplicate decisions
+do not reroute a part. Both ROS acquisition age and monotonic elapsed time
+are checked at the decision callback and by a steady-clock timer. A matching
+invalid result or an expired deadline routes to SAFETY_HOLD, never RELEASED.
+The default 3-second deadline is a demonstration setting.
+
+Expected default destination counts are (1 released, 1 review, 1 rejected,
+0 safety hold); these have been observed in the corrected Humble direct
+cycle and five isolated traced runs on 2026-12-02. The fault-injection test
+also observed (1, 1, 1, 2). The observer should subscribe before starting the run:
+events are volatile and not a durable inventory. The node stays alive after
+the finite run and logs completion; stop it with Ctrl-C.
+
+Scope and limitations: destinations are logical simulated buffers and
+counters, not physical actuator commands, conveyor motion, hardware feedback
+or certified functional safety. Quarantining a part permits the next
+simulated arrival; this is not a real machine interlock. A missing upstream
+peer at startup may prevent the first arrival; lost messages after startup
+cause a per-part timeout. The startup gate requires a compatible image
+subscription named measurement_node and matching counts for the compatible
+DDS graph endpoints, using resolved middleware QoS profiles. Image observers
+alone cannot start the run. This assumes the documented stable isolated graph
+and normal measurement node name; it is not a per-reader DDS identity API
+or a guarantee against concurrent topology changes. Use an advancing,
+consistent ROS clock. Correlation
+is guaranteed by the unique acquisition stamps within a running session,
+not by a session ID carried through every ROS message. A reset/reuse of the
+clock across independent process restarts or an untrusted publisher forging
+the active header is outside this model. Use an isolated ROS domain and
+do not run the legacy camera concurrently. No physical accuracy or formally
+accepted course compliance is claimed.
+
+The targeted tests are test_cycle_logic.py (pure state machine) and
+test_cycle_process.py (installed ROS nodes, direct chain, delayed/missing
+decision injection and measurement startup readiness). R3 qualification on
+2026-12-02 completed both Humble packages, 3/3 targeted ROS tests, 141/141
+full ROS tests and 297/297 offline tests without additional trace
+instrumentation. Separately, five instrumented isolated launches completed
+15/15 simulated workpieces. See validation.md for the evidence and earlier
+failed runs; these results apply to the documented simulation, not hardware.
+
+### AI assistance disclosure
+
+On 2026-11-24 and 2026-12-02, ChatGPT assisted with repository inspection,
+design and implementation of the cycle state machine, ROS adapter and
+message, test and documentation authoring, Humble API and DDS startup
+diagnosis, corrective changes, trace instrumentation, qualification via
+remote terminal tools, and final candidate review and preparation for Git publication.
+The initial ROS qualification required a run from the Fedora user's own
+terminal; subsequent R3 checks were executed through the remote terminal.
+This describes the observed AI contribution to this candidate only; it
+does not establish who authored earlier project files or claim independent
+human authorship or review of the new work.
